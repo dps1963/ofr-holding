@@ -7,10 +7,13 @@
   let widget,token='',key=crypto.randomUUID(),lastPayload='',busy=false,accepted=false,rejected=false,receiptGeneration=0,checkButton;
   const emailFormat=/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
   const say=text=>{status.textContent=text;};
+  // After "Sent", the background check changes the page only when there is something for the sender to do or know:
+  // delivered (confirmation) or not forwarded (edit and send again). Anything else is shown when they press Check message
+  // status. Dave, 7 Dec 2026: the sender is never told that screening was unavailable.
   async function trackReceipt(receipt){
     const generation=++receiptGeneration;checkButton?.remove();
-    const check=document.createElement('button');check.type='button';check.textContent='Check message status';check.hidden=true;status.after(check);checkButton=check;
-    const refresh=async()=>{
+    const check=document.createElement('button');check.type='button';check.textContent='Check message status';status.after(check);checkButton=check;
+    const refresh=async(asked=false)=>{
       const response=await fetch(`${endpoint}/api/v1/forms/submissions/${receipt.submission_id}/status`,{headers:{authorization:`Bearer ${receipt.receipt_token}`},signal:AbortSignal.timeout(8000)});
       if(!response.ok)throw new Error('status_unavailable');const result=await response.json();
       if(generation!==receiptGeneration)return true;
@@ -23,31 +26,30 @@
         const reference=document.createElement('p');reference.textContent='Reference: '+receipt.submission_id+'. Keep this reference if you contact us about your message.';
         confirmation.append(heading,detail,reference);form.replaceWith(confirmation);confirmation.focus();return true;
       }
-      status.classList.toggle('screening-warning',['blocked','review'].includes(result.status));
-      for(const name of ['name','email','message','kind'])form.elements[name].classList.toggle('screening-field',(result.flagged_fields||[]).includes(name));
       rejected=result.status==='blocked';
+      status.classList.toggle('screening-warning',rejected);
+      for(const name of ['name','email','message','kind'])form.elements[name].classList.toggle('screening-field',rejected&&(result.flagged_fields||[]).includes(name));
+      if(!rejected&&!asked)return ['review','delivered'].includes(result.status);
       const labels={name:'Your name',email:'Email for a reply',message:'Your message',kind:'Message type'};
       const flaggedLabels=(result.flagged_fields||[]).filter(f=>labels[f]).map(f=>labels[f]);
       say(`${result.message}${result.reason?"\n\nReason: "+result.reason:""}${rejected?(flaggedLabels.length?"\n\nField to review: "+flaggedLabels.join(", ")+". Edit the highlighted field and submit again.":"\n\nScreening did not identify a specific field, so none is highlighted. Review the wording or quote the reference to request a human review.")+" Automated screening can make mistakes.":""}\n\nReference: ${receipt.submission_id}. Keep this reference and quote it to support when asking about this message.`);
-      button.textContent={checking:'Checking message…',accepted:'Message accepted',review:'Awaiting review',blocked:'Message not forwarded',delivered:'Message delivered'}[result.status]||'Message saved';
+      if(rejected){button.hidden=false;button.textContent='Message not forwarded';}
       return ['review','blocked','delivered'].includes(result.status);
     };
-    check.addEventListener('click',async()=>{check.disabled=true;try{await refresh();}catch{say(`Your message is saved, but its latest status is unavailable. Do not resubmit. Reference: ${receipt.submission_id}`);}finally{check.disabled=false;}});
+    check.addEventListener('click',async()=>{check.disabled=true;try{await refresh(true);}catch{say(`Your message is saved, but its latest status is unavailable. Do not resubmit. Reference: ${receipt.submission_id}`);}finally{check.disabled=false;}});
     try{
       for(let attempt=0;attempt<80;attempt++){
         if(await refresh())return;
         await new Promise(resolve=>setTimeout(resolve,1500));
       }
-      say(`Your message is saved and still processing. Use Check message status; do not resubmit. Reference: ${receipt.submission_id}`);
-    }catch{say(`Your message is saved, but its latest status is unavailable. Use Check message status; do not resubmit. Reference: ${receipt.submission_id}`);}
-    finally{if(generation===receiptGeneration)check.hidden=false;}
+    }catch{/* "Sent" stays; Check message status asks again */}
   }
   const fields=['name','email','message'];
   for(const name of fields){
     const input=form.elements[name];
     input.addEventListener('input',()=>{
       if(name==='email')input.setCustomValidity('');
-      if(rejected){rejected=false;accepted=false;receiptGeneration++;checkButton?.remove();token='';window.turnstile?.reset(widget);button.textContent='Submit edited message';button.disabled=true;status.classList.remove('screening-warning');say('Your draft is preserved. Finish editing and complete the security check to submit again.');}
+      if(rejected){rejected=false;accepted=false;receiptGeneration++;checkButton?.remove();token='';window.turnstile?.reset(widget);button.hidden=false;button.textContent='Submit edited message';button.disabled=true;status.classList.remove('screening-warning');say('Your draft is preserved. Finish editing and complete the security check to submit again.');}
       input.classList.remove('screening-field');input.removeAttribute('aria-invalid');document.getElementById(input.getAttribute('aria-describedby')).textContent='';});
   }
   form.elements.kind.addEventListener('change',()=>{if(rejected)form.elements.message.dispatchEvent(new Event('input'));});
@@ -83,7 +85,7 @@
       }
       const result=await response.json();
       if(response.status!==202||!result.submission_id)throw new Error(result.error==='rate_limited'?'Please wait before trying again.':'We could not confirm receipt. Your text is still here. Please try again.');
-      accepted=true;button.textContent='Message received';say(`${result.message} Reference: ${result.submission_id}`);
+      accepted=true;button.hidden=true;say(`Sent. Your reference is ${result.submission_id}. Quote it if you ask us about this message.`);
       status.tabIndex=-1;status.focus();
       if(result.receipt_token)void trackReceipt(result);
     }catch(e){say(e.message.startsWith('Please')||e.message.startsWith('We could')?e.message:'We could not confirm receipt. Your text is still here. Please try again.');token='';window.turnstile?.reset(widget);}
